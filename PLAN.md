@@ -1,13 +1,50 @@
-# Node.js Agent CLI 开发计划
+# SQL Server Node.js Agent CLI 开发计划
+
+> 这份文档应当可以被直接复制到一个新的空项目，作为开发 agent 的执行计划。
+> 目标项目不是 MCP Server，而是一个 **面向 agent 调用的 Microsoft SQL Server 命令行工具**。
+
+## 0. 项目定义
+
+要开发的工具是一个 **SQL Server CLI for Agents**。
+
+建议暂定：
+
+- 项目类型：Node.js CLI
+- 语言：TypeScript
+- 目标数据库：Microsoft SQL Server / Azure SQL Database
+- 主要用户：AI agent、自动化脚本、开发者本地调试
+- 默认命令名：`sqlserver-agent`
+- npm package 占位名：`sqlserver-agent-cli`
+- 默认协议：stdout 输出结构化 JSON，stderr 输出日志
+- 默认安全模式：只读查询
+
+这个 CLI 的核心职责：
+
+1. 连接 SQL Server。
+2. 检查连接状态。
+3. 列出数据库 schema。
+4. 描述表结构。
+5. 执行 SQL 查询。
+6. 用 agent 友好的结构化格式返回结果。
+7. 在默认情况下阻止高风险写操作。
+
+首版最重要的目标不是功能多，而是：
+
+- 输出协议稳定。
+- 错误协议稳定。
+- 安全默认值正确。
+- agent 可以可靠解析。
+- 可以在空项目中从零实现、测试、发布。
 
 ## 1. 背景与目标
 
-目标是构建一个 **Node.js CLI 程序给 agent 调用**，不是 MCP Server。
+目标是构建一个 **Node.js SQL Server CLI 程序给 agent 调用**，不是 MCP Server。
 
 这个 CLI 应该像一个本地 RPC 工具：
 
 - agent 通过 shell 调用命令。
-- CLI 连接数据库或执行指定操作。
+- CLI 连接 Microsoft SQL Server 或 Azure SQL Database。
+- CLI 执行 schema inspection、ping、query 等操作。
 - CLI 在 `stdout` 输出机器可解析结果。
 - CLI 在 `stderr` 输出日志、debug、warning。
 - CLI 通过 exit code 表达成功、参数错误、连接错误、权限拒绝、超时等状态。
@@ -32,6 +69,7 @@
 - Output validation: `zod` 或项目内轻量 schema
 - Test runner: `vitest` 或 `node:test`
 - Lint/format: `eslint` + `prettier`
+- Package manager: `npm`、`pnpm` 或 `yarn` 均可；如果没有既定偏好，使用 `npm` 即可
 
 选择 Node.js/TypeScript 的原因：
 
@@ -40,6 +78,58 @@
 - 冷启动通常比 `uvx + Python` 更轻。
 - TypeScript 有利于稳定 CLI 输出协议。
 - 对 agent 来说，独立 CLI 比 MCP server 更容易组合、调试和审计。
+
+### 2.1 空项目初始化要求
+
+如果是在一个新的空目录中开发，先创建标准 Node.js CLI 项目。
+
+必须包含：
+
+```text
+package.json
+tsconfig.json
+src/cli.ts
+src/index.ts
+tests/
+README.md
+```
+
+`package.json` 至少应包含：
+
+```json
+{
+  "name": "sqlserver-agent-cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "sqlserver-agent": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "start": "node ./dist/cli.js"
+  }
+}
+```
+
+首版依赖建议：
+
+```bash
+npm install commander mssql zod
+npm install --save-dev typescript tsx vitest eslint prettier @types/node
+```
+
+如果选择 `yargs` 替代 `commander`，只替换 CLI framework，不要改变输出协议。
+
+CLI entry `src/cli.ts` 必须包含 Node shebang：
+
+```ts
+#!/usr/bin/env node
+```
+
+构建产物 `dist/cli.js` 发布前必须保留可执行入口。
 
 ## 3. 非目标
 
@@ -51,22 +141,25 @@
 - 长生命周期连接池 daemon。
 - 自然语言总结结果。
 - 默认 Markdown/CSV 输出。
+- 面向 MySQL/PostgreSQL/SQLite 的通用数据库抽象。
 
 可以保留扩展点，但不要让首版复杂化。
 
 ## 4. CLI 命令设计
 
-建议命令名先用占位名 `db-agent`，实现时可替换为实际包名。
+建议命令名使用 `sqlserver-agent`。
+
+如果实现者希望使用更短名称，可以在 `package.json` 的 `bin` 中额外提供别名，例如 `ssa`，但文档和测试以 `sqlserver-agent` 为准。
 
 ### 4.1 基础命令
 
 ```bash
-db-agent ping
-db-agent schema list
-db-agent schema describe --table users
-db-agent query --sql "select top 10 * from users"
-db-agent query --file query.sql
-db-agent query --sql "select * from users where id = @id" --params params.json
+sqlserver-agent ping
+sqlserver-agent schema list
+sqlserver-agent schema describe --table dbo.users
+sqlserver-agent query --sql "select top 10 * from dbo.users"
+sqlserver-agent query --file query.sql
+sqlserver-agent query --sql "select * from dbo.users where id = @id" --params params.json
 ```
 
 ### 4.2 通用选项
@@ -95,16 +188,60 @@ db-agent query --sql "select * from users where id = @id" --params params.json
 环境变量示例：
 
 ```bash
-DB_AGENT_SERVER=localhost
-DB_AGENT_DATABASE=mydb
-DB_AGENT_USER=myuser
-DB_AGENT_PASSWORD=mypassword
-DB_AGENT_PORT=1433
-DB_AGENT_ENCRYPT=true
-DB_AGENT_TRUST_SERVER_CERTIFICATE=false
+SQLSERVER_AGENT_SERVER=localhost
+SQLSERVER_AGENT_DATABASE=mydb
+SQLSERVER_AGENT_USER=myuser
+SQLSERVER_AGENT_PASSWORD=mypassword
+SQLSERVER_AGENT_PORT=1433
+SQLSERVER_AGENT_ENCRYPT=true
+SQLSERVER_AGENT_TRUST_SERVER_CERTIFICATE=false
 ```
 
 不要在 stdout 或普通错误信息中泄露密码、连接串 token。
+
+### 4.4 SQL Server 连接要求
+
+首版至少支持 SQL Server 用户名密码认证：
+
+```bash
+SQLSERVER_AGENT_SERVER=localhost
+SQLSERVER_AGENT_DATABASE=mydb
+SQLSERVER_AGENT_USER=sa
+SQLSERVER_AGENT_PASSWORD=your-password
+SQLSERVER_AGENT_PORT=1433
+```
+
+连接配置应映射到 Node.js `mssql` 包的 config：
+
+```ts
+{
+  server: process.env.SQLSERVER_AGENT_SERVER,
+  database: process.env.SQLSERVER_AGENT_DATABASE,
+  user: process.env.SQLSERVER_AGENT_USER,
+  password: process.env.SQLSERVER_AGENT_PASSWORD,
+  port: Number(process.env.SQLSERVER_AGENT_PORT ?? 1433),
+  options: {
+    encrypt: process.env.SQLSERVER_AGENT_ENCRYPT === "true",
+    trustServerCertificate: process.env.SQLSERVER_AGENT_TRUST_SERVER_CERTIFICATE === "true"
+  }
+}
+```
+
+Azure SQL Database 通常需要：
+
+```bash
+SQLSERVER_AGENT_ENCRYPT=true
+SQLSERVER_AGENT_TRUST_SERVER_CERTIFICATE=false
+```
+
+本地开发 SQL Server 容器通常可能需要：
+
+```bash
+SQLSERVER_AGENT_ENCRYPT=false
+SQLSERVER_AGENT_TRUST_SERVER_CERTIFICATE=true
+```
+
+Windows Authentication、Azure AD、connection string 可以作为后续增强，不是首版必需。
 
 ## 5. 默认输出协议
 
@@ -252,7 +389,7 @@ CSV 可以作为可选导出格式，但不适合 agent 默认协议。
 保留 CSV 命令：
 
 ```bash
-db-agent query --sql "select * from users" --format csv
+sqlserver-agent query --sql "select * from dbo.users" --format csv
 ```
 
 但 CSV 输出只用于人类导出或传统数据工具集成，不用于默认 agent 协议。
@@ -446,13 +583,13 @@ tests/
 - 创建 TypeScript Node.js 项目。
 - 配置 bin entry。
 - 配置 build/test/lint。
-- 实现 `db-agent --help`。
+- 实现 `sqlserver-agent --help`。
 
 验收：
 
 ```bash
-db-agent --help
-db-agent ping
+sqlserver-agent --help
+sqlserver-agent ping
 ```
 
 `ping` 应输出标准 JSON envelope。
@@ -570,14 +707,14 @@ db-agent ping
 ## 15. 推荐首版验收命令
 
 ```bash
-db-agent ping
-db-agent schema list
-db-agent schema describe --table users
-db-agent query --sql "select top 5 * from users"
-db-agent query --sql "select * from users" --limit 10 --format json
-db-agent query --sql "select * from users" --limit 1000 --format jsonl
-db-agent query --sql "drop table users"
-db-agent query --sql "update users set name = 'x'" --allow-write
+sqlserver-agent ping
+sqlserver-agent schema list
+sqlserver-agent schema describe --table dbo.users
+sqlserver-agent query --sql "select top 5 * from dbo.users"
+sqlserver-agent query --sql "select * from dbo.users" --limit 10 --format json
+sqlserver-agent query --sql "select * from dbo.users" --limit 1000 --format jsonl
+sqlserver-agent query --sql "drop table dbo.users"
+sqlserver-agent query --sql "update dbo.users set name = 'x'" --allow-write
 ```
 
 预期：
